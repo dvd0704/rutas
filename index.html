@@ -19,7 +19,9 @@ button{flex:1;padding:12px;border:0;border-radius:10px;font-size:15px;font-weigh
  <div id="stats">Pulsa Iniciar y deja la pantalla encendida.</div>
  <button id="rec">Iniciar</button>
  <button id="loc">Centrar</button>
+ <button id="imp">Importar GPX</button>
  <button id="exp">Exportar</button>
+ <input id="file" type="file" accept=".gpx,application/gpx+xml,text/xml,application/octet-stream" multiple hidden>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
@@ -60,6 +62,41 @@ rec.onclick=()=>watch===null?start():stop();
 document.getElementById('loc').onclick=()=>me&&map.setView(me.getLatLng(),17);
 document.getElementById('exp').onclick=()=>{const g={type:'FeatureCollection',features:data.segs.map(s=>({type:'Feature',properties:{mode:s.m},geometry:{type:'LineString',coordinates:s.p.map(x=>[x[1],x[0]])}}))};
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(g)],{type:'application/geo+json'}));a.download='rutas.geojson';a.click()};
+// ---- Importar GPX (Arc u otras apps) ----
+function typeMode(s){s=(s||'').toLowerCase();
+ if(/walk|run|foot|hik|pie|andar|correr|stationary/.test(s))return'walk';
+ if(/car|auto|driv|coche|bus|train|tram|metro|taxi|moto|cycl|bike|bici|boat|ferry/.test(s))return'car';
+ return null}
+function addTrack(pts,forced){ // pts: [[lat,lng,t],...] ordenados
+ let seg=null,prev=null,sp=[];
+ for(const pt of pts){
+  if(prev){const d=km(prev,pt),dt=(pt[2]-prev[2])/3600000;
+   if(dt<=0||dt>0.1||d>3){seg=null;sp=[];prev=pt;continue} // hueco de >6 min o salto: corta
+   const v=d/dt; if(v>200){prev=pt;continue} // avión o error
+   sp.push(v);if(sp.length>5)sp.shift();
+   const vs=sp.reduce((a,b)=>a+b,0)/sp.length;
+   let m=forced||(vs>14?'car':vs<8?'walk':(seg?seg.m:'walk'));
+   if(!seg||seg.m!==m){seg={m,p:[prev]};data.segs.push(seg)}
+   seg.p.push(pt)}
+  prev=pt}}
+async function importGPX(files){
+ data.imported=data.imported||[]; let n=0,skip=0;
+ for(const f of files){
+  const xml=new DOMParser().parseFromString(await f.text(),'application/xml');
+  const trks=[...xml.getElementsByTagName('trk')];
+  for(const trk of trks){
+   const ty=(trk.getElementsByTagName('type')[0]||{}).textContent||(trk.getElementsByTagName('name')[0]||{}).textContent;
+   const pts=[...trk.getElementsByTagName('trkpt')].map(p=>{const tm=p.getElementsByTagName('time')[0];
+    return[+p.getAttribute('lat'),+p.getAttribute('lon'),tm?Date.parse(tm.textContent):NaN]}).filter(p=>!isNaN(p[2])).sort((a,b)=>a[2]-b[2]);
+   if(pts.length<2)continue;
+   const id=pts[0][2]+'_'+pts.at(-1)[2]+'_'+pts.length;
+   if(data.imported.includes(id)){skip++;continue}
+   data.imported.push(id); addTrack(pts,typeMode(ty)); n++}}
+ save(); draw();
+ const all=data.segs.flatMap(s=>s.p.map(x=>[x[0],x[1]])); if(all.length)map.fitBounds(L.latLngBounds(all),{padding:[30,30]});
+ document.getElementById('stats').insertAdjacentHTML('afterbegin',`Importados ${n} tramos${skip?` (${skip} ya estaban)`:''}. `)}
+document.getElementById('imp').onclick=()=>document.getElementById('file').click();
+document.getElementById('file').onchange=e=>{importGPX([...e.target.files]).catch(err=>document.getElementById('stats').textContent='Error leyendo GPX: '+err.message);e.target.value=''};
 document.addEventListener('visibilitychange',async()=>{if(document.visibilityState==='visible'&&watch!==null){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}});
 draw(); if(data.segs.length){const b=L.latLngBounds(data.segs.flatMap(s=>s.p.map(x=>[x[0],x[1]])));map.fitBounds(b,{padding:[30,30]})}
 </script></body></html>
