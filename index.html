@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111">
+<title>Calle Explorer</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+html,body{margin:0;height:100%;font:15px system-ui,sans-serif;background:#111;color:#fff}
+#map{position:absolute;inset:0}
+#hud{position:absolute;z-index:1000;left:0;right:0;bottom:0;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:rgba(17,17,17,.92);display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#stats{flex:1 1 100%;font-size:13px;opacity:.9}
+button{flex:1;padding:12px;border:0;border-radius:10px;font-size:15px;font-weight:600;background:#2d2d2d;color:#fff}
+#rec{background:#16a34a}#rec.on{background:#dc2626}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin:0 4px 0 8px}
+</style></head><body>
+<div id="map"></div>
+<div id="hud">
+ <div id="stats">Pulsa Iniciar y deja la pantalla encendida.</div>
+ <button id="rec">Iniciar</button>
+ <button id="loc">Centrar</button>
+ <button id="exp">Exportar</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const KEY='calle-explorer-v1', COL={walk:'#16a34a',car:'#2563eb'};
+let data; try{data=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+data=data||{segs:[]}; // seg: {m:'walk'|'car', p:[[lat,lng,t],...]}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){}};
+const map=L.map('map',{zoomControl:false}).setView([40.55,-3.32],15);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const lines=L.layerGroup().addTo(map); let me=null, watch=null, wake=null, last=null, speeds=[], cur=null, curLine=null;
+const km=(a,b)=>{const R=6371,r=Math.PI/180,dLa=(b[0]-a[0])*r,dLo=(b[1]-a[1])*r;
+ const h=Math.sin(dLa/2)**2+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin(dLo/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
+function draw(){lines.clearLayers();data.segs.forEach(s=>L.polyline(s.p.map(x=>[x[0],x[1]]),{color:COL[s.m],weight:s.m==='walk'?6:3,opacity:.85}).addTo(lines));stats()}
+function stats(){const t={walk:0,car:0};data.segs.forEach(s=>{for(let i=1;i<s.p.length;i++)t[s.m]+=km(s.p[i-1],s.p[i])});
+ document.getElementById('stats').innerHTML=`<span class="dot" style="background:${COL.walk}"></span>A pie ${t.walk.toFixed(2)} km<span class="dot" style="background:${COL.car}"></span>Coche ${t.car.toFixed(2)} km`+(cur?` · ${cur.m==='walk'?'🚶':'🚗'} ${(speeds.at(-1)||0).toFixed(0)} km/h`:'')}
+function mode(v){ // v km/h suavizada, con histéresis
+ const prev=cur?cur.m:'walk'; if(v>14)return'car'; if(v<8)return'walk'; return prev}
+function onPos(pos){
+ const {latitude:la,longitude:lo,accuracy:ac}=pos.coords, t=pos.timestamp, pt=[la,lo,t];
+ if(!me){me=L.circleMarker([la,lo],{radius:8,color:'#fff',fillColor:'#f59e0b',fillOpacity:1}).addTo(map);map.setView([la,lo],17)}
+ me.setLatLng([la,lo]);
+ if(ac>40)return; // descarta puntos imprecisos
+ if(last){const d=km(last,pt),dt=(t-last[2])/3600000; if(d<0.005)return; // <5 m: quieto
+  let v=dt>0?d/dt:0; if(v>200)return; speeds.push(v); if(speeds.length>5)speeds.shift();
+  const vs=speeds.reduce((a,b)=>a+b,0)/speeds.length, m=mode(vs);
+  if(!cur||cur.m!==m||dt>0.01){cur={m,p:[last]};data.segs.push(cur);curLine=null}
+  cur.p.push(pt); }
+ last=pt; save(); draw(); }
+async function start(){
+ if(!navigator.geolocation){alert('Sin geolocalización');return}
+ watch=navigator.geolocation.watchPosition(onPos,e=>{document.getElementById('stats').textContent='GPS: '+e.message},{enableHighAccuracy:true,maximumAge:0,timeout:20000});
+ try{wake=await navigator.wakeLock.request('screen')}catch(e){}
+ rec.textContent='Parar';rec.classList.add('on')}
+function stop(){navigator.geolocation.clearWatch(watch);watch=null;last=null;cur=null;speeds=[];try{wake&&wake.release()}catch(e){}
+ rec.textContent='Iniciar';rec.classList.remove('on');save();draw()}
+const rec=document.getElementById('rec');
+rec.onclick=()=>watch===null?start():stop();
+document.getElementById('loc').onclick=()=>me&&map.setView(me.getLatLng(),17);
+document.getElementById('exp').onclick=()=>{const g={type:'FeatureCollection',features:data.segs.map(s=>({type:'Feature',properties:{mode:s.m},geometry:{type:'LineString',coordinates:s.p.map(x=>[x[1],x[0]])}}))};
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(g)],{type:'application/geo+json'}));a.download='rutas.geojson';a.click()};
+document.addEventListener('visibilitychange',async()=>{if(document.visibilityState==='visible'&&watch!==null){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}});
+draw(); if(data.segs.length){const b=L.latLngBounds(data.segs.flatMap(s=>s.p.map(x=>[x[0],x[1]])));map.fitBounds(b,{padding:[30,30]})}
+</script></body></html>
